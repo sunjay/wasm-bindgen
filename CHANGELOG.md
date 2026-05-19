@@ -3,6 +3,81 @@
 
 ## Unreleased
 
+### Notices
+
+* Threading support now requires `-Clink-arg=--export=__heap_base` to be set
+  in `RUSTFLAGS` for nightly toolchains from 2026-05-06 onward, after
+  [rust-lang/rust#156174](https://github.com/rust-lang/rust/pull/156174)
+  removed the implicit `__heap_base`/`__data_end` exports on `wasm*`
+  targets. Atomics CI, CLI reference tests, and the `nodejs-threads`,
+  `raytrace-parallel`, and `wasm-audio-worklet` examples have been
+  updated to pass `--export=__heap_base` explicitly. The flag is
+  backward-compatible with older nightlies.
+
+* `-Cpanic=unwind` on wasm targets now emits modern (exnref) exception
+  handling by default after
+  [rust-lang/rust#156061](https://github.com/rust-lang/rust/pull/156061),
+  and requires Node.js 22.22.3+ (for `WebAssembly.JSTag`). Building
+  legacy EH wasm currently requires pinning to `nightly-2026-05-06` or
+  earlier, since user `-Cllvm-args` cannot override the new target spec.
+  See [#5151](https://github.com/wasm-bindgen/wasm-bindgen/issues/5151)
+  for tracking Node.js 20 support.
+
+### Added
+
+* New `extends_js_class` and `extends_js_namespace` attributes on
+  exported structs to allow defining the parent `js_class` name when
+  it has been customized by `js_name` and the parent's own `js_namespace`
+  as well in turn. New validation is added at code generation time that
+  will now catch these cases instead of emitting invalid code. Example:
+
+  ```rust
+  #[wasm_bindgen(js_name = "Animal", js_namespace = zoo)]
+  pub struct AnimalImpl { /* ... */ }
+
+  #[wasm_bindgen(
+      extends = AnimalImpl,
+      extends_js_class = "Animal",
+      extends_js_namespace = zoo,
+  )]
+  pub struct DogImpl { /* ... */ }
+  ```
+  [#5154](https://github.com/wasm-bindgen/wasm-bindgen/pull/5154)
+
+### Fixed
+
+* Fixed the descriptor interpreter panicking on `Br` and `BrIf`
+  instructions emitted by recent nightly compilers when building with
+  `panic=unwind`.
+  [#5158](https://github.com/wasm-bindgen/wasm-bindgen/pull/5158)
+
+### Changed
+
+* When an exported struct uses `js_namespace`, the corresponding value
+  must now be repeated on every `impl` block. Previously the impl-side
+  defaults silently worked resulting in inconsistent emission. Example:
+
+  ```rust
+  // Before:
+  #[wasm_bindgen(js_namespace = "default")]
+  pub struct Counter { /* ... */ }
+
+  #[wasm_bindgen]              // worked, but fragile
+  impl Counter { /* ... */ }
+
+  // After:
+  #[wasm_bindgen(js_namespace = "default")]
+  pub struct Counter { /* ... */ }
+
+  #[wasm_bindgen(js_namespace = "default")]   // now required
+  impl Counter { /* ... */ }
+  ```
+  To ease this transition for `js_namespace` usage, diagnostic
+  messages now include hints for missing namespaces for easier
+  fixing.
+  
+  [#5154](https://github.com/wasm-bindgen/wasm-bindgen/pull/5154)
+
 --------------------------------------------------------------------------------
 
 ## [0.2.121](https://github.com/rustwasm/wasm-bindgen/compare/0.2.120...0.2.121)
@@ -174,6 +249,17 @@
   [#5127](https://github.com/wasm-bindgen/wasm-bindgen/pull/5127)
 
 ### Changed
+
+* `#[wasm_bindgen]` exports now enforce unwind-safety at compile time under
+  `panic = "unwind"`. The generated wrapper for every `&self` / `&mut self`
+  method asserts `Self: RefUnwindSafe`, and reference arguments `&T` / `&mut T`
+  assert `T: RefUnwindSafe`, before the body runs inside `catch_unwind`. This
+  catches at compile time methods whose interior-mutable state could be
+  silently torn by a caught panic (e.g. a `RefCell` left borrowed, a `Cell`
+  updated halfway through restoring an invariant). The check is a no-op
+  outside `panic = "unwind"` builds. Users whose type is genuinely safe can
+  opt in with `impl RefUnwindSafe for MyType {}` or by wrapping interior-
+  mutable fields in `std::panic::AssertUnwindSafe`.
 
 * Simplified generated `web-sys` bindings by omitting redundant
   `#[wasm_bindgen]` attributes when they match wasm-bindgen defaults, including
